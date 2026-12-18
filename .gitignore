@@ -1,0 +1,17 @@
+# emu8086 compiled & temporary files
+*.exe
+*.com
+*.bin
+*.lst
+*.sym
+*.debug
+*.bak
+
+# Submission archives
+*.zip
+
+# OS & editor clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
