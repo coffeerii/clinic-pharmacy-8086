@@ -50,8 +50,4 @@ clinic-pharmacy-8086/
 2. Click **Open** and select `src/clinic_system.asm`.
 3. Click **Emulate**, then click **Run** to interact with the console menu.
 
-## Team Members
 
-1. Izeah D. Arquillano
-2. Roxane K-Anne D. Esquejo
-3. Ma. Victoria C. Narte
