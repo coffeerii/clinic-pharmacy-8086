@@ -6,7 +6,7 @@ A console-based **Clinic / Pharmacy Patient Queue & Billing System** written in 
 
 This program manages patient intake queues, consultation/service selections, pharmacy medicine inventory dispensing, Senior Citizen / PWD discount calculations, and itemized patient billing entirely in memory using 16-bit x86 instructions, BIOS/DOS interrupts (`INT 21h`), and modular subroutines.
 
-## Team Members
+## Members
 
 1. Izeah D. Arquillano
 2. Roxane K-Anne D. Esquejo
