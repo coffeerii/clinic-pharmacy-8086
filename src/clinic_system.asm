@@ -37,6 +37,17 @@
     TEMP_SVC        DB 0
     TEMP_DISC       DB 0
 
+    ; Temporary storage for Option 3 (Billing & Checkout) calculations
+    BILL_IDX        DB 0
+    BILL_SVC_FEE    DW 0
+    BILL_MED_CODE   DB 0
+    BILL_MED_QTY    DW 0
+    BILL_MED_PRICE  DW 0
+    BILL_MED_SUB    DW 0
+    BILL_GROSS      DW 0
+    BILL_DISCOUNT   DW 0
+    BILL_NET        DW 0
+
     ; Strings for console output
     NL              DB 0Dh, 0Ah, '$'
     HEADER_LINE     DB '==========================================', 0Dh, 0Ah, '$'
@@ -77,6 +88,66 @@
     MSG_OK_SR       DB ' queued (Senior Citizen Discount Flag: ACTIVE).', 0Dh, 0Ah, '$'
     MSG_OK_PWD      DB ' queued (PWD Discount Flag: ACTIVE).', 0Dh, 0Ah, '$'
     MSG_OK_REG      DB ' queued (Senior Citizen Discount Flag: NONE).', 0Dh, 0Ah, '$'
+
+    ; Strings for Option 2 (View Current Patient Queue)
+    QUEUE_LINE      DB '==========================================================', 0Dh, 0Ah, '$'
+    QUEUE_DASH      DB '----------------------------------------------------------', 0Dh, 0Ah, '$'
+    QUEUE_TITLE     DB '                  CURRENT PATIENT QUEUE                   ', 0Dh, 0Ah, '$'
+    QUEUE_HDR       DB 'ID    PATIENT NAME        AGE   SERVICE       STATUS', 0Dh, 0Ah, '$'
+    MSG_QUEUE_EMPTY DB '  [INFO] No patients currently in the queue.', 0Dh, 0Ah, '$'
+
+    ; Fixed-width (14-char) service labels for aligned queue table columns
+    SVC_COL_1       DB 'Consultation  $'
+    SVC_COL_2       DB 'Dental Care   $'
+    SVC_COL_3       DB 'Lab Diag.     $'
+    SVC_COL_4       DB 'Pharmacy Only $'
+
+    ; Trimmed service labels for billing display
+    SVC_NAME_1      DB 'Consultation$'
+    SVC_NAME_2      DB 'Dental Care$'
+    SVC_NAME_3      DB 'Lab Diag.$'
+    SVC_NAME_4      DB 'Pharmacy Only$'
+
+    STATUS_WAIT     DB 'WAITING$'
+    STATUS_SERVED   DB 'SERVED$'
+
+    ; Strings for Option 3 (Dispense Medicine & Process Billing)
+    MSG_BILL_CANCEL DB '[INFO] Billing cancelled.', 0Dh, 0Ah, '$'
+    ERR_NOT_FOUND   DB '[ERROR] Patient ID not found.', 0Dh, 0Ah, '$'
+    ERR_SERVED      DB '[ERROR] Patient has already been billed (SERVED).', 0Dh, 0Ah, '$'
+
+    MSG_PAT_INFO    DB 'Patient: $'
+    MSG_SVC_SEP     DB ' | Service: $'
+    MSG_OPEN_PAR    DB ' ($'
+    MSG_CLOSE_PAR   DB ')', 0Dh, 0Ah, '$'
+
+    PHARM_HDR       DB 0Dh, 0Ah, '--- PHARMACY DISPENSING ---', 0Dh, 0Ah, '$'
+    MED_STOCK_SEP   DB ') | Stock: $'
+    PROMPT_MED      DB 'Select Medicine Code (1-4, or 0 for None): $'
+    ERR_MED_CODE    DB '[ERROR] Invalid medicine code. Enter 0 to 4.', 0Dh, 0Ah, '$'
+    ERR_OUT_STOCK   DB '[ERROR] Selected medicine is out of stock.', 0Dh, 0Ah, '$'
+
+    PROMPT_QTY      DB 'Enter Quantity to Dispense (0 for None): $'
+    ERR_QTY_INV     DB '[ERROR] Invalid quantity. Enter a valid number.', 0Dh, 0Ah, '$'
+    ERR_NO_STOCK    DB '[ERROR] Insufficient stock. Available: $'
+
+    BILL_DASH       DB 0Dh, 0Ah, '----------------------------------------', 0Dh, 0Ah, '$'
+    BILL_DASH_ONLY  DB '----------------------------------------', 0Dh, 0Ah, '$'
+    BILL_TITLE      DB '         CLINIC & PHARMACY BILL         ', 0Dh, 0Ah, '$'
+    BILL_EQ         DB '========================================', 0Dh, 0Ah, '$'
+    LBL_BILL_ID     DB 'Patient ID      : $'
+    LBL_BILL_NAME   DB 'Patient Name    : $'
+    LBL_BILL_SVC    DB 'Service Charge  : $'
+    LBL_BILL_MED    DB 'Medicine Charge : $'
+    LBL_MED_X       DB '  ($'
+    LBL_MED_MUL     DB ' x $'
+    LBL_BILL_GROSS  DB 'Gross Total     : $'
+    LBL_DISC_SR     DB 'Senior Discount : $'
+    LBL_DISC_PWD    DB 'PWD Discount    : $'
+    LBL_DISC_NONE   DB 'Discount        : $'
+    LBL_DISC_PCT    DB '  (25% OFF)$'
+    LBL_BILL_NET    DB 'NET AMOUNT DUE  : $'
+    MSG_BILL_OK     DB '[OK] Payment recorded. Patient status updated to SERVED.', 0Dh, 0Ah, '$'
 
 .CODE
 MAIN PROC
@@ -361,16 +432,420 @@ REG_DONE:
 REGISTER_PATIENT ENDP
 
 ; Option 2: View Current Patient Queue (Person 2)
+; Loops through parallel arrays from index 0 to PAT_COUNT - 1 and prints each
+; patient's ID, Name (20-byte slot), Age, Service, and Status (WAITING/SERVED).
 VIEW_QUEUE PROC
-    LEA DX, STUB_MSG
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+
+    ; Print queue table header
+    CALL PRINT_NL
+    LEA DX, QUEUE_LINE
     CALL PRINT_STR
+    LEA DX, QUEUE_TITLE
+    CALL PRINT_STR
+    LEA DX, QUEUE_LINE
+    CALL PRINT_STR
+    LEA DX, QUEUE_HDR
+    CALL PRINT_STR
+    LEA DX, QUEUE_DASH
+    CALL PRINT_STR
+
+    ; Show info message if no patients are registered yet
+    CMP PAT_COUNT, 0
+    JNE VQ_START
+    LEA DX, MSG_QUEUE_EMPTY
+    CALL PRINT_STR
+    JMP VQ_FOOTER
+
+VQ_START:
+    XOR BX, BX              ; BX = current patient index (0 .. PAT_COUNT - 1)
+
+VQ_LOOP:
+    ; 1. Print Patient ID from word array (offset SI = BX * 2)
+    MOV SI, BX
+    SHL SI, 1
+    MOV AX, PAT_IDS[SI]
+    CALL PRINT_NUM
+    MOV CX, 2               ; 4-digit ID + 2 spaces = 6-char column
+    CALL PRINT_SPACES
+
+    ; 2. Print Patient Name from 20-byte slot (offset SI = BX * NAME_SIZE)
+    MOV AX, BX
+    MOV CL, NAME_SIZE
+    MUL CL                  ; AX = BX * 20
+    MOV SI, AX
+    MOV CX, NAME_SIZE       ; Print all 20 columns; replace trailing '$' with space
+
+VQ_NAME_LOOP:
+    MOV DL, PAT_NAMES[SI]
+    CMP DL, '$'
+    JNE VQ_NAME_CHR
+    MOV DL, ' '             ; Pad remaining slot bytes with spaces for alignment
+VQ_NAME_CHR:
+    MOV AH, 02h
+    INT 21h
+    INC SI
+    LOOP VQ_NAME_LOOP
+
+    ; 3. Print Patient Age from byte array and pad column to width 6
+    XOR AX, AX
+    MOV AL, PAT_AGE[BX]
+    CALL PRINT_NUM
+    MOV CX, 5               ; 1-digit age needs 5 trailing spaces
+    CMP AL, 10
+    JB VQ_AGE_PAD
+    DEC CX                  ; 2-digit age needs 4 trailing spaces
+    CMP AL, 100
+    JB VQ_AGE_PAD
+    DEC CX                  ; 3-digit age needs 3 trailing spaces
+VQ_AGE_PAD:
+    CALL PRINT_SPACES
+
+    ; 4. Print fixed-width Service label (14 chars)
+    MOV AL, PAT_SERVICE[BX]
+    CALL PRINT_SVC_COL
+
+    ; 5. Print Status (0 = WAITING, 1 = SERVED)
+    CMP PAT_STATUS[BX], 0
+    JNE VQ_IS_SERVED
+    LEA DX, STATUS_WAIT
+    JMP VQ_PRINT_STAT
+VQ_IS_SERVED:
+    LEA DX, STATUS_SERVED
+VQ_PRINT_STAT:
+    CALL PRINT_STR
+    CALL PRINT_NL
+
+    ; Advance to next patient; use inverted jump + near JMP for safe range
+    INC BX
+    CMP BL, PAT_COUNT
+    JAE VQ_FOOTER           ; Stop when BX reaches PAT_COUNT
+    JMP VQ_LOOP
+
+VQ_FOOTER:
+    LEA DX, QUEUE_LINE
+    CALL PRINT_STR
+
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
     RET
 VIEW_QUEUE ENDP
 
 ; Option 3: Dispense Medicine & Bill Patient (Person 2)
+; Searches for a WAITING patient by ID, looks up the base service fee from
+; SERVICE_FEES, optionally dispenses medicine (checking & deducting MED_STOCK[DI]
+; and multiplying Quantity * MED_PRICES[SI]), applies a 25% Senior/PWD discount
+; via SHR AX, 2, marks patient SERVED, and adds Net Amount to DAILY_REVENUE.
 PROCESS_BILLING PROC
-    LEA DX, STUB_MSG
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+    ; Check if there are any patients in the queue
+    CMP PAT_COUNT, 0
+    JNE BILL_ID_PROMPT
+    CALL PRINT_NL
+    LEA DX, MSG_QUEUE_EMPTY
     CALL PRINT_STR
+    JMP BILL_DONE
+
+    ; Prompt for Patient Queue ID (1001-9999, or 0 to cancel)
+BILL_ID_PROMPT:
+    LEA DX, PROMPT_ID
+    CALL PRINT_STR
+    CALL READ_NUM           ; Returns AX = ID, CF = 1 on invalid input
+    JC BILL_ID_ERR
+    CMP AX, 0
+    JE BILL_CANCEL
+    CMP AX, 1001
+    JB BILL_ID_ERR
+    CMP AX, 9999
+    JA BILL_ID_ERR
+
+    ; Search PAT_IDS for AX; returns BX = index & CF = 0 if found
+    CALL SEARCH_ID
+    JNC BILL_CHECK_STAT
+    LEA DX, ERR_NOT_FOUND
+    CALL PRINT_STR
+    JMP BILL_DONE
+
+BILL_ID_ERR:
+    LEA DX, ERR_ID
+    CALL PRINT_STR
+    JMP BILL_ID_PROMPT
+
+BILL_CANCEL:
+    LEA DX, MSG_BILL_CANCEL
+    CALL PRINT_STR
+    JMP BILL_DONE
+
+    ; Reject if patient has already been served/billed
+BILL_CHECK_STAT:
+    CMP PAT_STATUS[BX], 0
+    JE BILL_LOAD_SVC
+    LEA DX, ERR_SERVED
+    CALL PRINT_STR
+    JMP BILL_DONE
+
+    ; Save patient index and look up base service fee
+BILL_LOAD_SVC:
+    MOV BILL_IDX, BL
+
+    ; Service fee offset: SI = (PAT_SERVICE[BX] - 1) * 2 (word array)
+    XOR AX, AX
+    MOV AL, PAT_SERVICE[BX]
+    DEC AX
+    SHL AX, 1
+    MOV SI, AX
+    MOV AX, SERVICE_FEES[SI]
+    MOV BILL_SVC_FEE, AX
+
+    ; Display matched patient name, service, and base fee
+    LEA DX, MSG_PAT_INFO
+    CALL PRINT_STR
+    MOV AX, BX
+    MOV CL, NAME_SIZE
+    MUL CL                  ; AX = BX * 20 (offset into PAT_NAMES)
+    LEA DX, PAT_NAMES
+    ADD DX, AX
+    CALL PRINT_STR
+
+    LEA DX, MSG_SVC_SEP
+    CALL PRINT_STR
+    MOV AL, PAT_SERVICE[BX]
+    CALL PRINT_SVC_NAME
+    LEA DX, MSG_OPEN_PAR
+    CALL PRINT_STR
+    MOV AX, BILL_SVC_FEE
+    CALL PRINT_NUM
+    LEA DX, MSG_CLOSE_PAR
+    CALL PRINT_STR
+
+    ; Reset medicine billing fields before pharmacy dispensing
+    MOV BILL_MED_CODE, 0
+    MOV BILL_MED_QTY, 0
+    MOV BILL_MED_PRICE, 0
+    MOV BILL_MED_SUB, 0
+
+    ; Display available medicines and live stock counts
+    CALL PRINT_MED_LIST
+
+    ; Prompt for Medicine Code (1-4, or 0 for None)
+BILL_MED_PROMPT:
+    LEA DX, PROMPT_MED
+    CALL PRINT_STR
+    CALL READ_NUM
+    JC BILL_MED_ERR
+    CMP AX, 4
+    JA BILL_MED_ERR
+    CMP AX, 0
+    JNE BILL_MED_CHECK
+    JMP BILL_COMPUTE        ; 0 = No medicine dispensed
+
+BILL_MED_ERR:
+    LEA DX, ERR_MED_CODE
+    CALL PRINT_STR
+    JMP BILL_MED_PROMPT
+
+    ; Validate that selected medicine has available stock (DI = code - 1)
+BILL_MED_CHECK:
+    MOV BILL_MED_CODE, AL
+    DEC AX
+    MOV DI, AX              ; DI = 0-based medicine index (0..3)
+    CMP MED_STOCK[DI], 0
+    JNE BILL_QTY_PROMPT
+    LEA DX, ERR_OUT_STOCK
+    CALL PRINT_STR
+    JMP BILL_MED_PROMPT
+
+    ; Prompt for Quantity and check against MED_STOCK[DI]
+BILL_QTY_PROMPT:
+    LEA DX, PROMPT_QTY
+    CALL PRINT_STR
+    CALL READ_NUM
+    JC BILL_QTY_INV
+    CMP AX, 0
+    JNE BILL_QTY_CHECK
+    MOV BILL_MED_CODE, 0    ; Quantity 0 treated as no medicine dispensed
+    JMP BILL_COMPUTE
+
+BILL_QTY_INV:
+    LEA DX, ERR_QTY_INV
+    CALL PRINT_STR
+    JMP BILL_QTY_PROMPT
+
+BILL_QTY_CHECK:
+    XOR CX, CX
+    MOV CL, MED_STOCK[DI]   ; CX = available stock for selected medicine
+    CMP AX, CX
+    JA BILL_NO_STOCK
+
+    ; Deduct quantity from MED_STOCK[DI] and compute Subtotal = Qty * Price
+    SUB MED_STOCK[DI], AL
+    MOV BILL_MED_QTY, AX
+
+    MOV SI, DI
+    SHL SI, 1               ; Word offset into MED_PRICES (DI * 2)
+    MOV BX, MED_PRICES[SI]
+    MOV BILL_MED_PRICE, BX
+    MUL BX                  ; DX:AX = Quantity * MED_PRICES[SI]
+    MOV BILL_MED_SUB, AX
+    JMP BILL_COMPUTE
+
+BILL_NO_STOCK:
+    LEA DX, ERR_NO_STOCK
+    CALL PRINT_STR
+    MOV AX, CX
+    CALL PRINT_NUM
+    CALL PRINT_NL
+    JMP BILL_QTY_PROMPT
+
+    ; Compute Gross Total, 25% Senior/PWD Discount via SHR AX, 2, and Net Due
+BILL_COMPUTE:
+    MOV AX, BILL_SVC_FEE
+    ADD AX, BILL_MED_SUB    ; Gross Total = Service Fee + Medicine Subtotal
+    MOV BILL_GROSS, AX
+
+    XOR BX, BX
+    MOV BL, BILL_IDX
+    CMP PAT_DISC[BX], 1     ; Check if Senior/PWD discount flag is active
+    JNE BILL_NO_DISC
+    SHR AX, 2               ; 25% discount = Gross Total / 4 via right bit-shift
+    MOV BILL_DISCOUNT, AX
+    JMP BILL_CALC_NET
+
+BILL_NO_DISC:
+    MOV BILL_DISCOUNT, 0
+
+BILL_CALC_NET:
+    MOV AX, BILL_GROSS
+    SUB AX, BILL_DISCOUNT   ; Net Amount Payable = Gross Total - Discount
+    MOV BILL_NET, AX
+
+    ; Mark patient as SERVED (1) and accumulate net bill into DAILY_REVENUE
+    MOV PAT_STATUS[BX], 1
+    ADD DAILY_REVENUE, AX
+
+    ; Print itemized Clinic & Pharmacy Bill receipt
+    LEA DX, BILL_DASH
+    CALL PRINT_STR
+    LEA DX, BILL_TITLE
+    CALL PRINT_STR
+    LEA DX, BILL_DASH_ONLY
+    CALL PRINT_STR
+
+    ; Patient ID (word offset SI = BX * 2)
+    LEA DX, LBL_BILL_ID
+    CALL PRINT_STR
+    MOV SI, BX
+    SHL SI, 1
+    MOV AX, PAT_IDS[SI]
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Patient Name (byte offset = BX * 20)
+    LEA DX, LBL_BILL_NAME
+    CALL PRINT_STR
+    MOV AX, BX
+    MOV CL, NAME_SIZE
+    MUL CL
+    LEA DX, PAT_NAMES
+    ADD DX, AX
+    CALL PRINT_STR
+    CALL PRINT_NL
+
+    ; Service Charge
+    LEA DX, LBL_BILL_SVC
+    CALL PRINT_STR
+    MOV AX, BILL_SVC_FEE
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Medicine Charge (plus breakdown if medicine was dispensed)
+    LEA DX, LBL_BILL_MED
+    CALL PRINT_STR
+    MOV AX, BILL_MED_SUB
+    CALL PRINT_NUM
+    CMP BILL_MED_QTY, 0
+    JE BILL_MED_NL
+    LEA DX, LBL_MED_X
+    CALL PRINT_STR
+    MOV AX, BILL_MED_QTY
+    CALL PRINT_NUM
+    LEA DX, LBL_MED_MUL
+    CALL PRINT_STR
+    MOV AX, BILL_MED_PRICE
+    CALL PRINT_NUM
+    LEA DX, MSG_CLOSE_PAR
+    CALL PRINT_STR
+    JMP BILL_SHOW_GROSS
+BILL_MED_NL:
+    CALL PRINT_NL
+
+    ; Gross Total
+BILL_SHOW_GROSS:
+    LEA DX, LBL_BILL_GROSS
+    CALL PRINT_STR
+    MOV AX, BILL_GROSS
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Senior / PWD Discount line
+    CMP PAT_DISC[BX], 1
+    JNE BILL_SHOW_NO_DISC
+    CMP PAT_AGE[BX], 60
+    JB BILL_SHOW_PWD
+    LEA DX, LBL_DISC_SR
+    JMP BILL_SHOW_DISC_VAL
+BILL_SHOW_PWD:
+    LEA DX, LBL_DISC_PWD
+BILL_SHOW_DISC_VAL:
+    CALL PRINT_STR
+    MOV AX, BILL_DISCOUNT
+    CALL PRINT_NUM
+    LEA DX, LBL_DISC_PCT
+    CALL PRINT_STR
+    CALL PRINT_NL
+    JMP BILL_SHOW_NET
+
+BILL_SHOW_NO_DISC:
+    LEA DX, LBL_DISC_NONE
+    CALL PRINT_STR
+    MOV AX, 0
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Net Amount Payable and confirmation message
+BILL_SHOW_NET:
+    LEA DX, BILL_DASH_ONLY
+    CALL PRINT_STR
+    LEA DX, LBL_BILL_NET
+    CALL PRINT_STR
+    MOV AX, BILL_NET
+    CALL PRINT_NUM
+    CALL PRINT_NL
+    LEA DX, BILL_EQ
+    CALL PRINT_STR
+    LEA DX, MSG_BILL_OK
+    CALL PRINT_STR
+
+BILL_DONE:
+    POP DI
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
     RET
 PROCESS_BILLING ENDP
 
@@ -548,5 +1023,174 @@ SID_DONE:
     POP CX
     RET
 SEARCH_ID ENDP
+
+; Print CX spaces to align table columns
+PRINT_SPACES PROC
+    PUSH AX
+    PUSH CX
+    PUSH DX
+
+    CMP CX, 0
+    JE PS_DONE
+    MOV DL, ' '
+    MOV AH, 02h
+PS_LOOP:
+    INT 21h
+    LOOP PS_LOOP
+
+PS_DONE:
+    POP DX
+    POP CX
+    POP AX
+    RET
+PRINT_SPACES ENDP
+
+; Print fixed-width (14-char) service name for code in AL (1-4)
+PRINT_SVC_COL PROC
+    PUSH DX
+
+    CMP AL, 1
+    JE PSC_1
+    CMP AL, 2
+    JE PSC_2
+    CMP AL, 3
+    JE PSC_3
+    LEA DX, SVC_COL_4
+    JMP PSC_PRINT
+PSC_1:
+    LEA DX, SVC_COL_1
+    JMP PSC_PRINT
+PSC_2:
+    LEA DX, SVC_COL_2
+    JMP PSC_PRINT
+PSC_3:
+    LEA DX, SVC_COL_3
+PSC_PRINT:
+    CALL PRINT_STR
+
+    POP DX
+    RET
+PRINT_SVC_COL ENDP
+
+; Print trimmed service name for code in AL (1-4)
+PRINT_SVC_NAME PROC
+    PUSH DX
+
+    CMP AL, 1
+    JE PSN_1
+    CMP AL, 2
+    JE PSN_2
+    CMP AL, 3
+    JE PSN_3
+    LEA DX, SVC_NAME_4
+    JMP PSN_PRINT
+PSN_1:
+    LEA DX, SVC_NAME_1
+    JMP PSN_PRINT
+PSN_2:
+    LEA DX, SVC_NAME_2
+    JMP PSN_PRINT
+PSN_3:
+    LEA DX, SVC_NAME_3
+PSN_PRINT:
+    CALL PRINT_STR
+
+    POP DX
+    RET
+PRINT_SVC_NAME ENDP
+
+; Display the 4 pharmacy medicines with unit price and remaining stock
+PRINT_MED_LIST PROC
+    PUSH AX
+    PUSH DX
+
+    LEA DX, PHARM_HDR
+    CALL PRINT_STR
+
+    ; Medicine 1: Paracetamol 500mg
+    MOV DL, '1'
+    CALL PRINT_MED_PREFIX
+    LEA DX, MED_NAME_1
+    CALL PRINT_STR
+    LEA DX, MSG_OPEN_PAR
+    CALL PRINT_STR
+    MOV AX, MED_PRICES
+    CALL PRINT_NUM
+    LEA DX, MED_STOCK_SEP
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, MED_STOCK
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Medicine 2: Amoxicillin 500mg
+    MOV DL, '2'
+    CALL PRINT_MED_PREFIX
+    LEA DX, MED_NAME_2
+    CALL PRINT_STR
+    LEA DX, MSG_OPEN_PAR
+    CALL PRINT_STR
+    MOV AX, MED_PRICES+2
+    CALL PRINT_NUM
+    LEA DX, MED_STOCK_SEP
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, MED_STOCK+1
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Medicine 3: Cetirizine 10mg
+    MOV DL, '3'
+    CALL PRINT_MED_PREFIX
+    LEA DX, MED_NAME_3
+    CALL PRINT_STR
+    LEA DX, MSG_OPEN_PAR
+    CALL PRINT_STR
+    MOV AX, MED_PRICES+4
+    CALL PRINT_NUM
+    LEA DX, MED_STOCK_SEP
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, MED_STOCK+2
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    ; Medicine 4: Vitamin C 500mg
+    MOV DL, '4'
+    CALL PRINT_MED_PREFIX
+    LEA DX, MED_NAME_4
+    CALL PRINT_STR
+    LEA DX, MSG_OPEN_PAR
+    CALL PRINT_STR
+    MOV AX, MED_PRICES+6
+    CALL PRINT_NUM
+    LEA DX, MED_STOCK_SEP
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, MED_STOCK+3
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    POP DX
+    POP AX
+    RET
+PRINT_MED_LIST ENDP
+
+; Print "<DL>. " prefix for numbered medicine list rows
+PRINT_MED_PREFIX PROC
+    PUSH AX
+    PUSH DX
+
+    MOV AH, 02h
+    INT 21h
+    MOV DL, '.'
+    INT 21h
+    MOV DL, ' '
+    INT 21h
+
+    POP DX
+    POP AX
+    RET
+PRINT_MED_PREFIX ENDP
 
 END MAIN
