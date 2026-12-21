@@ -25,6 +25,7 @@
     MED_NAME_2      DB 'Amoxicillin 500mg$'
     MED_NAME_3      DB 'Cetirizine 10mg  $'
     MED_NAME_4      DB 'Vitamin C 500mg  $'
+    MED_NAME_PTRS   DW OFFSET MED_NAME_1, OFFSET MED_NAME_2, OFFSET MED_NAME_3, OFFSET MED_NAME_4
     DAILY_REVENUE   DW 0
 
     ; INT 21h / 0Ah buffers: [0]=max incl. CR, [1]=actual len, [2..]=chars
@@ -48,6 +49,13 @@
     BILL_DISCOUNT   DW 0
     BILL_NET        DW 0
 
+    ; Temporary storage for Option 4 (Inventory) and Option 5 (Summary)
+    INV_IDX         DW 0
+    SUM_SERVED      DW 0
+    SUM_WAITING     DW 0
+    SUM_UNITS       DW 0
+    SUM_STOCK_VAL   DW 0
+
     ; Strings for console output
     NL              DB 0Dh, 0Ah, '$'
     HEADER_LINE     DB '==========================================', 0Dh, 0Ah, '$'
@@ -62,7 +70,6 @@
                     DB 'Enter Choice: $'
 
     INVALID_CHOICE  DB 0Dh, 0Ah, '[ERROR] Invalid choice. Please enter 1 to 6.', 0Dh, 0Ah, '$'
-    STUB_MSG        DB 0Dh, 0Ah, '[INFO] This module is not implemented yet.', 0Dh, 0Ah, '$'
     MSG_PAUSE       DB 0Dh, 0Ah, 'Press any key to return to main menu...$'
     EXIT_MSG        DB 0Dh, 0Ah, 'Thank you for using the Clinic & Pharmacy System. Goodbye!', 0Dh, 0Ah, '$'
 
@@ -148,6 +155,29 @@
     LBL_DISC_PCT    DB '  (25% OFF)$'
     LBL_BILL_NET    DB 'NET AMOUNT DUE  : $'
     MSG_BILL_OK     DB '[OK] Payment recorded. Patient status updated to SERVED.', 0Dh, 0Ah, '$'
+
+    ; Strings for Option 4 (View / Restock Pharmacy Inventory)
+    INV_HDR         DB 0Dh, 0Ah, '=== PHARMACY INVENTORY STATUS ===', 0Dh, 0Ah, '$'
+    INV_LOW_TAG     DB ' [LOW STOCK]$'
+    INV_OK_TAG      DB ' [OK]$'
+    PROMPT_ASK_RST  DB 'Restock a medicine? [1-Yes, 0-Back to Menu]: $'
+    ERR_ASK_RST     DB '[ERROR] Enter 1 for Yes or 0 to return to menu.', 0Dh, 0Ah, '$'
+    PROMPT_RESTOCK  DB 'Enter Medicine Code (1-4): $'
+    ERR_RESTOCK_ID  DB '[ERROR] Invalid selection. Enter 1 to 4.', 0Dh, 0Ah, '$'
+    PROMPT_ADD_QTY  DB 'Enter Quantity to Add (1-255): $'
+    ERR_ADD_QTY     DB '[ERROR] Invalid quantity. Enter 1 to 255.', 0Dh, 0Ah, '$'
+    ERR_STOCK_MAX   DB '[ERROR] Stock would exceed max byte capacity (255).', 0Dh, 0Ah, '$'
+    MSG_RESTOCK_OK  DB '[OK] Stock updated. New Stock: $'
+    MSG_RESTOCK_RET DB '[INFO] Returning to main menu.', 0Dh, 0Ah, '$'
+
+    ; Strings for Option 5 (Daily Clinic & Pharmacy Summary)
+    SUM_HDR         DB 0Dh, 0Ah, '=== DAILY CLINIC & SALES SUMMARY ===', 0Dh, 0Ah, '$'
+    LBL_SUM_REG     DB 'Total Patients Registered : $'
+    LBL_SUM_SERVED  DB 'Patients Served & Billed  : $'
+    LBL_SUM_WAIT    DB 'Patients Still Waiting    : $'
+    LBL_SUM_UNITS   DB 'Remaining Stock Units     : $'
+    LBL_SUM_VAL     DB 'Remaining Stock Value     : $'
+    LBL_SUM_REV     DB 'TOTAL DAILY REVENUE       : $'
 
 .CODE
 MAIN PROC
@@ -377,16 +407,20 @@ REG_CLR_NAME:
     LOOP REG_CLR_NAME
     POP DI
 
-    XOR CX, CX
-    MOV CL, NAME_BUF+1
-    LEA SI, NAME_BUF+2
+    XOR CX, CX              
+    MOV CL, NAME_BUF+1      
+    CMP CX, NAME_SIZE - 1
+    JBE REG_NAME_LEN_OK     
+    MOV CX, NAME_SIZE - 1   
+REG_NAME_LEN_OK:
+    LEA SI, NAME_BUF+2      
 REG_CPY_NAME:
-    MOV AL, [SI]
-    MOV PAT_NAMES[DI], AL
+    MOV AL, [SI]           
+    MOV PAT_NAMES[DI], AL  
     INC SI
     INC DI
-    LOOP REG_CPY_NAME
-    MOV PAT_NAMES[DI], '$'
+    LOOP REG_CPY_NAME       
+    MOV PAT_NAMES[DI], '$' 
 
     MOV AL, TEMP_AGE
     MOV PAT_AGE[BX], AL
@@ -720,7 +754,7 @@ BILL_COMPUTE:
     MOV BL, BILL_IDX
     CMP PAT_DISC[BX], 1     ; Check if Senior/PWD discount flag is active
     JNE BILL_NO_DISC
-    SHR AX, 2               ; 25% discount = Gross Total / 4 via right bit-shift
+    SHR AX, 2               ; 25% discount = Gross Total / 4
     MOV BILL_DISCOUNT, AX
     JMP BILL_CALC_NET
 
@@ -849,17 +883,248 @@ BILL_DONE:
     RET
 PROCESS_BILLING ENDP
 
-; Option 4: View & Restock Pharmacy Inventory (Person 3)
+; Option 4: View & Restock Pharmacy Inventory
 MANAGE_INVENTORY PROC
-    LEA DX, STUB_MSG
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+INV_SHOW:
+    LEA DX, INV_HDR
     CALL PRINT_STR
+
+    ; Loop BX = 0..3 (byte index), DI = BX * 2 (word offset for prices/pointers)
+    XOR BX, BX
+    XOR DI, DI
+    MOV CX, 4
+
+INV_ROW_LOOP:
+    MOV DL, '1'
+    ADD DL, BL
+    CALL PRINT_INV_ROW
+    INC BX
+    ADD DI, 2
+    LOOP INV_ROW_LOOP
+
+INV_ASK_PROMPT:
+    LEA DX, PROMPT_ASK_RST
+    CALL PRINT_STR
+    CALL READ_NUM
+    JC INV_ASK_ERR
+    CMP AX, 0
+    JE INV_RETURN
+    CMP AX, 1
+    JE INV_PICK_PROMPT
+
+INV_ASK_ERR:
+    LEA DX, ERR_ASK_RST
+    CALL PRINT_STR
+    JMP INV_ASK_PROMPT
+
+INV_RETURN:
+    LEA DX, MSG_RESTOCK_RET
+    CALL PRINT_STR
+    JMP INV_DONE
+
+INV_PICK_PROMPT:
+    LEA DX, PROMPT_RESTOCK
+    CALL PRINT_STR
+    CALL READ_NUM
+    JC INV_PICK_ERR
+    CMP AX, 1
+    JB INV_PICK_ERR
+    CMP AX, 4
+    JA INV_PICK_ERR
+
+    DEC AX                  ; convert 1-based code (1..4) to 0-based index (0..3)
+    MOV INV_IDX, AX
+
+INV_QTY_PROMPT:
+    LEA DX, PROMPT_ADD_QTY
+    CALL PRINT_STR
+    CALL READ_NUM           ; AX = quantity to add, CF = 1 on invalid/overflow
+    JC INV_QTY_ERR          ; jump if non-numeric or > 65535
+    CMP AX, 1
+    JB INV_QTY_ERR          ; jump if quantity < 1
+    CMP AX, 255
+    JA INV_QTY_ERR          ; jump if quantity > 255 (byte limit)
+
+    MOV SI, INV_IDX         ; SI = 0-based medicine index (byte offset)
+    XOR BX, BX
+    MOV BL, MED_STOCK[SI]   ; BX = current stock (zero-extended from byte)
+    ADD BX, AX              ; BX = current stock + restock qty (16-bit to detect overflow)
+    CMP BX, 255
+    JA INV_OVERFLOW         ; jump if new total exceeds byte max (255)
+
+    MOV MED_STOCK[SI], BL   ; store updated stock back into byte array
+    LEA DX, MSG_RESTOCK_OK
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, MED_STOCK[SI]
+    CALL PRINT_NUM
+    CALL PRINT_NL
+    JMP INV_SHOW
+
+INV_PICK_ERR:
+    LEA DX, ERR_RESTOCK_ID
+    CALL PRINT_STR
+    JMP INV_PICK_PROMPT
+
+INV_QTY_ERR:
+    LEA DX, ERR_ADD_QTY
+    CALL PRINT_STR
+    JMP INV_QTY_PROMPT
+
+INV_OVERFLOW:
+    LEA DX, ERR_STOCK_MAX
+    CALL PRINT_STR
+    JMP INV_QTY_PROMPT
+
+INV_DONE:
+    POP DI
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
     RET
 MANAGE_INVENTORY ENDP
 
-; Option 5: Daily Clinic & Pharmacy Summary (Person 3)
-VIEW_SUMMARY PROC
-    LEA DX, STUB_MSG
+PRINT_INV_ROW PROC
+    PUSH AX
+    PUSH DX
+
+    CALL PRINT_MED_PREFIX
+
+    MOV DX, MED_NAME_PTRS[DI]
     CALL PRINT_STR
+
+    LEA DX, MSG_OPEN_PAR
+    CALL PRINT_STR
+    MOV AX, MED_PRICES[DI]
+    CALL PRINT_NUM
+
+    LEA DX, MED_STOCK_SEP
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, MED_STOCK[BX]
+    CALL PRINT_NUM
+
+    CMP AL, LOW_STOCK_LIM   ; compare remaining stock (AL) against LOW_STOCK_LIM (5)
+    JA PIR_OK               ; jump if stock > 5 (OK)
+    LEA DX, INV_LOW_TAG     ; stock <= 5 -> flag [LOW STOCK]
+    JMP PIR_TAG
+PIR_OK:
+    LEA DX, INV_OK_TAG
+PIR_TAG:
+    CALL PRINT_STR
+    CALL PRINT_NL
+
+    POP DX
+    POP AX
+    RET
+PRINT_INV_ROW ENDP
+
+; Option 5: Daily Clinic & Pharmacy Summary
+VIEW_SUMMARY PROC
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+    MOV SUM_SERVED, 0
+    MOV SUM_WAITING, 0
+    MOV SUM_UNITS, 0
+    MOV SUM_STOCK_VAL, 0
+
+    ; Tally SERVED vs WAITING across registered patients
+    XOR CX, CX
+    MOV CL, PAT_COUNT       ; CX = loop count (registered patients)
+    CMP CL, 0
+    JE SUM_CALC_STOCK       ; jump if no patients registered yet
+
+    XOR BX, BX              ; BX = 0-based patient index (byte offset for PAT_STATUS)
+SUM_PAT_LOOP:
+    CMP PAT_STATUS[BX], 0   ; 0 = WAITING, 1 = SERVED
+    JE SUM_INC_WAIT         ; jump if patient is still waiting
+    INC SUM_SERVED
+    JMP SUM_PAT_NEXT
+SUM_INC_WAIT:
+    INC SUM_WAITING
+SUM_PAT_NEXT:
+    INC BX
+    LOOP SUM_PAT_LOOP       ; decrement CX and repeat until all patients counted
+
+SUM_CALC_STOCK:
+    ; SI = byte index (0..3), DI = word offset (SI * 2) for MED_PRICES
+    MOV CX, 4               ; loop over all 4 medicines
+    XOR SI, SI
+    XOR DI, DI
+
+SUM_MED_LOOP:
+    XOR AX, AX
+    MOV AL, MED_STOCK[SI]   ; AX = remaining units of medicine SI
+    ADD SUM_UNITS, AX       ; accumulate total remaining units
+
+    MOV DX, MED_PRICES[DI]  ; DX = unit price (word at offset DI = SI * 2)
+    MUL DX                  ; DX:AX = stock * price (clobbers DX)
+    ADD SUM_STOCK_VAL, AX   ; accumulate low 16 bits into total stock value
+
+    INC SI                  ; next byte index
+    ADD DI, 2               ; next word offset
+    LOOP SUM_MED_LOOP
+
+    LEA DX, SUM_HDR
+    CALL PRINT_STR
+
+    LEA DX, LBL_SUM_REG
+    CALL PRINT_STR
+    XOR AX, AX
+    MOV AL, PAT_COUNT
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    LEA DX, LBL_SUM_SERVED
+    CALL PRINT_STR
+    MOV AX, SUM_SERVED
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    LEA DX, LBL_SUM_WAIT
+    CALL PRINT_STR
+    MOV AX, SUM_WAITING
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    LEA DX, LBL_SUM_UNITS
+    CALL PRINT_STR
+    MOV AX, SUM_UNITS
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    LEA DX, LBL_SUM_VAL
+    CALL PRINT_STR
+    MOV AX, SUM_STOCK_VAL
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    LEA DX, LBL_SUM_REV
+    CALL PRINT_STR
+    MOV AX, DAILY_REVENUE
+    CALL PRINT_NUM
+    CALL PRINT_NL
+
+    POP DI
+    POP SI
+    POP DX
+    POP CX
+    POP BX
+    POP AX
     RET
 VIEW_SUMMARY ENDP
 
