@@ -82,6 +82,7 @@
 
     PROMPT_NAME     DB 'Enter Patient Name (Max 19 chars): $'
     ERR_NAME        DB '[ERROR] Name cannot be blank. Please type the patient name.', 0Dh, 0Ah, '$'
+    ERR_NAME_ALPHA  DB '[ERROR] Invalid name. Name must contain at least one letter.', 0Dh, 0Ah, '$'
 
     PROMPT_AGE      DB 'Enter Patient Age (1-120): $'
     ERR_AGE         DB '[ERROR] Invalid age. Please enter a number from 1 to 120.', 0Dh, 0Ah, '$'
@@ -94,7 +95,7 @@
     MSG_OK_1        DB '[OK] Patient $'
     MSG_OK_SR       DB ' queued (Senior Citizen Discount Flag: ACTIVE).', 0Dh, 0Ah, '$'
     MSG_OK_PWD      DB ' queued (PWD Discount Flag: ACTIVE).', 0Dh, 0Ah, '$'
-    MSG_OK_REG      DB ' queued (Senior Citizen Discount Flag: NONE).', 0Dh, 0Ah, '$'
+    MSG_OK_REG      DB ' queued (Senior/PWD Discount Flag: NONE).', 0Dh, 0Ah, '$'
 
     ; Strings for Option 2 (View Current Patient Queue)
     QUEUE_LINE      DB '==========================================================', 0Dh, 0Ah, '$'
@@ -322,7 +323,30 @@ REG_NAME_PROMPT:
 
     MOV CL, NAME_BUF+1
     CMP CL, 0
-    JNE REG_AGE_PROMPT
+    JE REG_NAME_EMPTY
+
+    ; Require at least one letter (A-Z or a-z) to reject numbers-only or spaces-only names
+    XOR CH, CH
+    LEA SI, NAME_BUF+2
+REG_CHK_LETTER:
+    MOV AL, [SI]
+    CMP AL, 'A'
+    JB REG_NEXT_CHAR
+    CMP AL, 'Z'
+    JBE REG_AGE_PROMPT
+    CMP AL, 'a'
+    JB REG_NEXT_CHAR
+    CMP AL, 'z'
+    JBE REG_AGE_PROMPT
+REG_NEXT_CHAR:
+    INC SI
+    LOOP REG_CHK_LETTER
+
+    LEA DX, ERR_NAME_ALPHA
+    CALL PRINT_STR
+    JMP REG_NAME_PROMPT
+
+REG_NAME_EMPTY:
     LEA DX, ERR_NAME
     CALL PRINT_STR
     JMP REG_NAME_PROMPT
